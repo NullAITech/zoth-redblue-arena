@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Zoth Red/Blue Team Wing — PE/ELF Dissector, Sigma/YARA Forge, and MITRE ATT&amp;CK Matrix">
+  <rect width="1200" height="630" fill="#08080B"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1">
+    <line x1="0" y1="105" x2="1200" y2="105"/>
+    <line x1="0" y1="210" x2="1200" y2="210"/>
+    <line x1="0" y1="315" x2="1200" y2="315"/>
+    <line x1="0" y1="420" x2="1200" y2="420"/>
+    <line x1="0" y1="525" x2="1200" y2="525"/>
+    <line x1="200" y1="0" x2="200" y2="630"/>
+    <line x1="400" y1="0" x2="400" y2="630"/>
+    <line x1="600" y1="0" x2="600" y2="630"/>
+    <line x1="800" y1="0" x2="800" y2="630"/>
+    <line x1="1000" y1="0" x2="1000" y2="630"/>
+  </g>
+  <!-- Dual-Channel Seam -->
+  <line x1="80" y1="315" x2="600" y2="315" stroke="#EF4444" stroke-width="3"/>
+  <line x1="600" y1="315" x2="1120" y2="315" stroke="#38BDF8" stroke-width="3"/>
+  <circle cx="600" cy="315" r="7" fill="#D4AF37"/>
+  <rect x="80" y="90" width="260" height="32" rx="4" fill="#101016" stroke="#D4AF37" stroke-opacity="0.5"/>
+  <text x="96" y="111" fill="#D4AF37" font-family="monospace" font-size="14" letter-spacing="2">ZOTHOS · RED / BLUE WING</text>
+  <text x="80" y="210" fill="#F3F4F6" font-family="sans-serif" font-size="60" font-weight="700">Zoth Red/Blue Arena</text>
+  <text x="80" y="268" fill="#9CA3AF" font-family="sans-serif" font-size="24">Browser-Local PE/ELF Dissector · Sigma &amp; YARA Forge · MITRE ATT&amp;CK Matrix</text>
+  <text x="80" y="380" fill="#EF4444" font-family="monospace" font-size="18">OFFENSIVE TELEMETRY · PE32+ / ELF64 / ENTROPY / CAPA</text>
+  <text x="80" y="420" fill="#38BDF8" font-family="monospace" font-size="18">DEFENSIVE DETECTION · SIGMA -&gt; SPLUNK / KQL / WAZUH / SQL · YARA</text>
+  <text x="80" y="460" fill="#34D399" font-family="monospace" font-size="18">ZERO UPLOADS · 100% OPEN ACCESS · LOOPBACK :8162 + STDIO MCP</text>
+  <text x="80" y="555" fill="#9CA3AF" font-family="monospace" font-size="15">Engineered by Neal Frazier Tech (@1nc0gn30) • NullAI Platform</text>
+</svg>

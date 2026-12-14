@@ -1,0 +1,396 @@
+#!/usr/bin/env node
+/**
+ * zoth-redblue — ZothOS CLI & 7-tool JSON-RPC 2.0 stdio MCP Server
+ *
+ * Subcommands:
+ *   dissect <file> [--json]
+ *   sigma-test [--rule <preset|file>] [--logs <preset|file>] [--json]
+ *   sigma-compile [--rule <preset|file>] [--target splunk|elastic|wazuh|sql] [--json]
+ *   yara-scan [--rule <preset|file>] [--file <path> | --specimen <id>] [--json]
+ *   pcap-analyze [<file> | --specimen pcap-c2-beacon|zeek-dns-tunnel|pcap-benign-baseline] [--json]
+ *   matrix [--navigator] [--json]
+ *   sandbox-status [--json]
+ *   sandbox-compose [--profile purple-loopback-lab|caldera-purple|deception-canary]
+ *   serve [--port 8162]
+ *   mcp
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import {
+  dissectBinary,
+  createSpecimen,
+  evaluateSigma,
+  transpileSigma,
+  scanYara,
+  buildAttackMatrix,
+  exportNavigatorLayer,
+  generateSandboxCompose,
+  analyzeNetworkCapture,
+  createNetSpecimen,
+  NET_SPECIMENS,
+} from '../public/lib/engine.js';
+import { SIGMA_PRESETS, YARA_PRESETS, TELEMETRY_PACKS } from '../public/lib/presets.js';
+import { probeHostInventory, probeLoopbackTelemetry } from '../src/hostProbe.js';
+import { createServer } from '../server.js';
+
+const VERSION = '1.1.0';
+
+function parseArgs(argv) {
+  const args = argv.slice(2);
+  const cmd = args[0] && !args[0].startsWith('-') ? args[0] : null;
+  const flags = {};
+  const positional = [];
+  for (let i = cmd ? 1 : 0; i < args.length; i++) {
+    const tok = args[i];
+    if (tok.startsWith('--')) {
+      const k = tok.slice(2);
+      const next = args[i + 1];
+      if (!next || next.startsWith('--')) {
+        flags[k] = true;
+      } else {
+        flags[k] = next;
+        i++;
+      }
+    } else if (tok === '-h') {
+      flags.help = true;
+    } else {
+      positional.push(tok);
+    }
+  }
+  return { cmd, flags, positional };
+}
+
+function loadRuleText(input, presets, field) {
+  if (!input) return presets[0][field];
+  const preset = presets.find((p) => p.id === input);
+  if (preset) return preset[field];
+  if (fs.existsSync(input)) return fs.readFileSync(input, 'utf8');
+  return input;
+}
+
+function printHelp() {
+  console.log(`zoth-redblue v${VERSION} — Zoth Red/Blue Team Wing CLI & stdio MCP Server
+
+Usage:
+  zoth-redblue dissect <binary-path|--specimen pe64-packed-beacon> [--json]
+  zoth-redblue sigma-test [--rule <preset-id|file>] [--logs <pack-id|json-file>] [--json]
+  zoth-redblue sigma-compile [--rule <preset-id|file>] [--target splunk|elastic|wazuh|sql] [--json]
+  zoth-redblue yara-scan [--rule <preset-id|file>] [--file <path> | --specimen <id>] [--json]
+  zoth-redblue pcap-analyze [<pcap-or-zeek-path> | --specimen pcap-c2-beacon|zeek-dns-tunnel|pcap-benign-baseline] [--json]
+  zoth-redblue matrix [--navigator] [--json]
+  zoth-redblue sandbox-status [--json]
+  zoth-redblue sandbox-compose [--profile purple-loopback-lab|caldera-purple|deception-canary]
+  zoth-redblue serve [--port 8162]
+  zoth-redblue mcp
+  zoth-redblue --version | --help
+
+Sigma Presets: ${SIGMA_PRESETS.map((p) => p.id).join(', ')}
+YARA Presets:  ${YARA_PRESETS.map((p) => p.id).join(', ')}
+Net Specimens: ${NET_SPECIMENS.map((s) => s.id).join(', ')}
+`);
+}
+
+function startMcpServer() {
+  const TOOLS = [
+    {
+      name: 'redblue_dissect_binary',
+      description: 'Statically dissect a local PE32/PE32+ or ELF32/ELF64 binary or synthetic specimen (headers, sections, Shannon entropy, strings, CAPA-style ATT&CK capabilities).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          localPath: { type: 'string', description: 'Absolute path to local binary (<=16MB)' },
+          specimenId: { type: 'string', description: 'Synthetic specimen ID: pe64-packed-beacon | elf64-memfd-loader | elf64-benign-cli' },
+        },
+      },
+    },
+    {
+      name: 'redblue_eval_sigma',
+      description: 'Evaluate a Sigma YAML detection rule against structured JSON telemetry events.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          rule: { type: 'string', description: 'Sigma YAML text or preset ID' },
+          packId: { type: 'string', description: 'Telemetry pack ID (default: mixed-redblue-lab)' },
+        },
+      },
+    },
+    {
+      name: 'redblue_transpile_sigma',
+      description: 'Compile a Sigma YAML detection rule to Splunk SPL, Elastic KQL, Wazuh XML, or SQL.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          rule: { type: 'string', description: 'Sigma YAML text or preset ID' },
+          target: { type: 'string', enum: ['splunk', 'elastic', 'wazuh', 'sql'] },
+        },
+      },
+    },
+    {
+      name: 'redblue_yara_scan',
+      description: 'Scan a local binary, synthetic specimen, or text payload with a YARA rule.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          rule: { type: 'string', description: 'YARA rule text or preset ID' },
+          localPath: { type: 'string' },
+          specimenId: { type: 'string' },
+          text: { type: 'string' },
+        },
+      },
+    },
+    {
+      name: 'redblue_attack_matrix',
+      description: 'Compute MITRE ATT&CK Red-vs-Blue detection coverage and export an ATT&CK Navigator v4.5 layer.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          navigator: { type: 'boolean', description: 'Include full Navigator v4.5 layer JSON' },
+        },
+      },
+    },
+    {
+      name: 'redblue_sandbox_status',
+      description: 'Read-only probe of ZothOS installed security/analysis tools, Docker daemon status, and loopback socket posture.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'redblue_analyze_pcap',
+      description: 'Analyze a local PCAP, PCAPNG, Zeek TSV, or Zeek JSON/NDJSON capture for RITA-style C2 beaconing, DNS tunneling entropy, TLS ClientHello MD5 JA3 fingerprints, exfil asymmetry, and auto-synthesized Sigma/Suricata rules.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          localPath: { type: 'string', description: 'Absolute path to local .pcap/.pcapng/Zeek log (<=24MB)' },
+          specimenId: { type: 'string', description: 'Built-in capture specimen: pcap-c2-beacon | zeek-dns-tunnel | pcap-benign-baseline' },
+          text: { type: 'string', description: 'Raw Zeek TSV or JSON/NDJSON log text' },
+        },
+      },
+    },
+  ];
+
+  const writeMsg = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    let req;
+    try {
+      req = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const { id, method, params = {} } = req;
+    if (method === 'initialize') {
+      return writeMsg({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: '2024-11-05',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'zoth-redblue-arena', version: VERSION },
+        },
+      });
+    }
+    if (method === 'notifications/initialized') return;
+    if (method === 'tools/list') {
+      return writeMsg({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+    }
+    if (method === 'tools/call') {
+      try {
+        const name = params.name;
+        const a = params.arguments || {};
+        let payload;
+        if (name === 'redblue_dissect_binary') {
+          if (a.localPath && fs.existsSync(a.localPath)) {
+            payload = dissectBinary(new Uint8Array(fs.readFileSync(a.localPath)), path.basename(a.localPath));
+          } else {
+            const spec = createSpecimen(a.specimenId || 'pe64-packed-beacon');
+            payload = dissectBinary(spec.bytes, spec.filename);
+          }
+        } else if (name === 'redblue_eval_sigma') {
+          const yaml = loadRuleText(a.rule, SIGMA_PRESETS, 'yaml');
+          const pack = TELEMETRY_PACKS.find((p) => p.id === a.packId) || TELEMETRY_PACKS[0];
+          payload = evaluateSigma(yaml, pack.events);
+        } else if (name === 'redblue_transpile_sigma') {
+          const yaml = loadRuleText(a.rule, SIGMA_PRESETS, 'yaml');
+          payload = { target: a.target || 'splunk', query: transpileSigma(yaml, a.target || 'splunk') };
+        } else if (name === 'redblue_yara_scan') {
+          const rule = loadRuleText(a.rule, YARA_PRESETS, 'rule');
+          let data;
+          if (a.localPath && fs.existsSync(a.localPath)) data = new Uint8Array(fs.readFileSync(a.localPath));
+          else if (a.text) data = a.text;
+          else data = createSpecimen(a.specimenId || 'pe64-packed-beacon').bytes;
+          payload = scanYara(rule, data);
+        } else if (name === 'redblue_attack_matrix') {
+          const matrix = buildAttackMatrix();
+          payload = a.navigator ? { summary: matrix.summary, navigatorLayer: exportNavigatorLayer(matrix) } : matrix;
+        } else if (name === 'redblue_sandbox_status') {
+          payload = { inventory: probeHostInventory(), telemetry: probeLoopbackTelemetry() };
+        } else if (name === 'redblue_analyze_pcap') {
+          if (a.localPath && fs.existsSync(a.localPath)) {
+            payload = analyzeNetworkCapture(new Uint8Array(fs.readFileSync(a.localPath)), path.basename(a.localPath));
+          } else if (a.text) {
+            payload = analyzeNetworkCapture(a.text, 'inline_zeek.log');
+          } else {
+            const spec = createNetSpecimen(a.specimenId || 'pcap-c2-beacon');
+            payload = analyzeNetworkCapture(spec.bytes, spec.filename);
+          }
+        } else {
+          throw new Error(`Unknown MCP tool: ${name}`);
+        }
+        return writeMsg({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] },
+        });
+      } catch (err) {
+        return writeMsg({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32000, message: err.message },
+        });
+      }
+    }
+    if (id !== undefined) {
+      writeMsg({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+    }
+  });
+}
+
+const { cmd, flags, positional } = parseArgs(process.argv);
+
+if (flags.version) {
+  console.log(flags.json ? JSON.stringify({ name: 'zoth-redblue', version: VERSION }) : `zoth-redblue ${VERSION}`);
+  process.exit(0);
+}
+
+if (flags.help || (!cmd && !flags.json)) {
+  printHelp();
+  process.exit(0);
+}
+
+if (!cmd && flags.json) {
+  const matrix = buildAttackMatrix();
+  console.log(JSON.stringify({
+    tool: 'zoth-redblue',
+    version: VERSION,
+    port: 8162,
+    sigmaPresets: SIGMA_PRESETS.length,
+    yaraPresets: YARA_PRESETS.length,
+    attackSummary: matrix.summary,
+    host: probeHostInventory(),
+  }, null, 2));
+  process.exit(0);
+}
+
+if (cmd === 'dissect') {
+  let bytes;
+  let fname;
+  if (flags.specimen) {
+    const spec = createSpecimen(flags.specimen);
+    bytes = spec.bytes;
+    fname = spec.filename;
+  } else if (positional[0]) {
+    const p = path.resolve(positional[0]);
+    if (!fs.existsSync(p)) {
+      console.error(`File not found: ${p}`);
+      process.exit(1);
+    }
+    bytes = new Uint8Array(fs.readFileSync(p));
+    fname = path.basename(p);
+  } else {
+    const spec = createSpecimen('pe64-packed-beacon');
+    bytes = spec.bytes;
+    fname = spec.filename;
+  }
+  const rep = dissectBinary(bytes, fname);
+  if (flags.json) {
+    console.log(JSON.stringify(rep, null, 2));
+  } else {
+    console.log(`${rep.filename} | ${rep.format} | ${rep.architecture} | ${rep.sizeBytes} B | Entropy ${rep.overallEntropy} | Risk ${rep.riskScore}/100 (${rep.verdict})`);
+    console.log(`Sections (${rep.sections.length}): ${rep.sections.map((s) => `${s.name}[${s.perm},H=${s.entropy}]`).join(', ')}`);
+    console.log(`Capabilities (${rep.capabilities.length}): ${rep.capabilities.map((c) => `${c.name} [${c.techniques.join(',')}]`).join(' | ') || 'none'}`);
+  }
+} else if (cmd === 'sigma-test') {
+  const yaml = loadRuleText(flags.rule, SIGMA_PRESETS, 'yaml');
+  let events = TELEMETRY_PACKS[0].events;
+  if (flags.logs) {
+    const pack = TELEMETRY_PACKS.find((p) => p.id === flags.logs);
+    if (pack) events = pack.events;
+    else if (fs.existsSync(flags.logs)) events = JSON.parse(fs.readFileSync(flags.logs, 'utf8'));
+  }
+  const res = evaluateSigma(yaml, events);
+  if (flags.json) console.log(JSON.stringify(res, null, 2));
+  else console.log(`${res.rule.title}: ${res.matchCount}/${res.totalEvents} matched (precision ${res.metrics.precision}%, FP ${res.metrics.falsePositives})`);
+} else if (cmd === 'sigma-compile') {
+  const yaml = loadRuleText(flags.rule, SIGMA_PRESETS, 'yaml');
+  const target = flags.target || 'splunk';
+  const query = transpileSigma(yaml, target);
+  if (flags.json) console.log(JSON.stringify({ target, query }, null, 2));
+  else console.log(query);
+} else if (cmd === 'yara-scan') {
+  const rule = loadRuleText(flags.rule, YARA_PRESETS, 'rule');
+  let data;
+  if (flags.file && fs.existsSync(flags.file)) data = new Uint8Array(fs.readFileSync(flags.file));
+  else data = createSpecimen(flags.specimen || 'pe64-packed-beacon').bytes;
+  const res = scanYara(rule, data);
+  if (flags.json) console.log(JSON.stringify(res, null, 2));
+  else console.log(`${res.rule}: ${res.matched ? 'MATCHED' : 'NO MATCH'} (${res.matchedStringsCount}/${res.totalStringsCount} strings, ${res.bytesScanned} bytes)`);
+} else if (cmd === 'pcap-analyze') {
+  let data;
+  let fname;
+  if (flags.specimen) {
+    const spec = createNetSpecimen(flags.specimen);
+    data = spec.bytes;
+    fname = spec.filename;
+  } else if (positional[0]) {
+    const p = path.resolve(positional[0]);
+    if (!fs.existsSync(p)) {
+      console.error(`File not found: ${p}`);
+      process.exit(1);
+    }
+    data = new Uint8Array(fs.readFileSync(p));
+    fname = path.basename(p);
+  } else {
+    const spec = createNetSpecimen('pcap-c2-beacon');
+    data = spec.bytes;
+    fname = spec.filename;
+  }
+  const rep = analyzeNetworkCapture(data, fname);
+  if (flags.json) {
+    console.log(JSON.stringify(rep, null, 2));
+  } else {
+    const s = rep.summary;
+    console.log(`${rep.filename} | ${rep.format} | ${s.packets} pkts, ${s.flows} flows | Risk ${s.riskScore}/100 (${s.verdict})`);
+    console.log(`Beacons: ${s.beaconsHigh} high, ${s.beaconsSuspect} suspect | DNS Tunnels: ${s.dnsTunnels} | Suspicious JA3: ${s.ja3Suspicious || 0}`);
+    if (rep.beacons[0]) {
+      const b = rep.beacons[0];
+      console.log(`Top Beacon: ${b.srcIp} -> ${b.dstIp}:${b.dstPort} (${b.proto}) | RITA ${b.score.toFixed(2)} | mean ${b.meanIntervalSec}s (jitter ${b.jitterPct}%, ${b.bursts} bursts)`);
+    }
+    console.log(`ATT&CK Hits: ${rep.mitreTechniques.join(', ') || 'none'}`);
+  }
+} else if (cmd === 'matrix') {
+  const matrix = buildAttackMatrix();
+  const out = flags.navigator ? exportNavigatorLayer(matrix) : matrix;
+  if (flags.json || flags.navigator) console.log(JSON.stringify(out, null, 2));
+  else console.log(`ATT&CK Coverage: ${matrix.summary.coveragePct}% (${matrix.summary.coveredCount} full, ${matrix.summary.partialCount} partial, ${matrix.summary.uncoveredCount} uncovered / ${matrix.summary.totalTechniques} techniques)`);
+} else if (cmd === 'sandbox-status') {
+  const data = { inventory: probeHostInventory(), telemetry: probeLoopbackTelemetry() };
+  if (flags.json) console.log(JSON.stringify(data, null, 2));
+  else console.log(`Host ${data.inventory.hostname} | Tools ${data.inventory.installedToolCount}/${data.inventory.totalProbedTools} | Docker: ${data.inventory.dockerServiceActive} | Posture: ${data.telemetry.postureScore}/100`);
+} else if (cmd === 'sandbox-compose') {
+  console.log(generateSandboxCompose(flags.profile || 'purple-loopback-lab'));
+} else if (cmd === 'serve') {
+  const port = Number(flags.port || process.env.PORT || 8162);
+  const srv = createServer();
+  srv.listen(port, '127.0.0.1', () => {
+    console.log(`[zoth-redblue] Serving loopback workstation & API at http://127.0.0.1:${port}`);
+  });
+} else if (cmd === 'mcp') {
+  startMcpServer();
+} else {
+  console.error(`Unknown subcommand: ${cmd}`);
+  printHelp();
+  process.exit(1);
+}

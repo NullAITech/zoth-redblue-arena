@@ -1,0 +1,21 @@
+{
+  "name": "zoth-redblue-arena",
+  "version": "1.1.0",
+  "type": "module",
+  "description": "Zoth Red/Blue Team Wing: browser-local PE/ELF Binary Dissector, Sigma & YARA Detection Forge, PCAP/Zeek Flow & Beacon Analyzer, MITRE ATT&CK Coverage Matrix, and local ZothOS sandbox sensor bridge.",
+  "main": "server.js",
+  "bin": {
+    "zoth-redblue": "./bin/zoth-redblue"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/engine.test.mjs",
+    "cli": "node bin/zoth-redblue"
+  },
+  "author": "Neal Frazier Tech (@1nc0gn30)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/1nc0gn30/zoth-redblue-arena"
+  }
+}
