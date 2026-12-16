@@ -96,7 +96,7 @@ function serveStatic(reqPath, res) {
   const ext = path.extname(target).toLowerCase();
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    'Content-Security-Policy': "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000 http://127.0.0.1:5173 http://localhost:5173",
+    'Content-Security-Policy': "frame-ancestors 'self' http://127.0.0.1:3000 http://localhost:3000 http://127.0.0.1:5173 http://localhost:5173 https://*.ts.net:*",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Cache-Control': 'no-cache',

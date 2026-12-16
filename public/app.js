@@ -890,8 +890,11 @@ function renderStackAndCompose() {
 async function probeLocalDaemon() {
   const dot = document.getElementById('daemon-dot');
   const lbl = document.getElementById('daemon-label');
-  const isLocal = ['127.0.0.1', 'localhost'].includes(location.hostname);
-  const apiBase = isLocal && location.port === '8162' ? '' : 'http://127.0.0.1:8162';
+  const isLocalOrTailnet =
+    ['127.0.0.1', 'localhost'].includes(location.hostname) ||
+    location.hostname.endsWith('.ts.net') ||
+    location.hostname.startsWith('100.');
+  const apiBase = isLocalOrTailnet && location.port === '8162' ? '' : 'http://127.0.0.1:8162';
 
   try {
     const hRes = await fetch(`${apiBase}/health`, { signal: AbortSignal.timeout(2500) });
