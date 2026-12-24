@@ -76,4 +76,4 @@ zoth-redblue mcp
 - `POST /api/yara/scan` (`{ rule, specimenId | base64 | text }`)
 
 ---
-Engineered by Neal Frazier Tech (@1nc0gn30) • NullAI Platform (`https://github.com/1nc0gn30/zoth-redblue-arena` · `https://nullai.tech`).
+Engineered by Neal Frazier Tech (@1nc0gn30) • NullAI Platform (`https://github.com/NullAITech/zoth-redblue-arena` · `https://nullai.tech`).
